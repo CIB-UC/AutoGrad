@@ -77,6 +77,21 @@ def evaluate_final_conductor(cfg, wire_stl, with_leads_stl, output_dir, *, elect
                          f'{i[worst]} / {j[worst]}, centerline distance '
                          f'{distances[worst]*1000:.6g} mm < '
                          f'{cfg.wire.conductor_width*1000:.6g} mm wire diameter.')
+    # Use the assembly geometry check, including wire radius and terminal leads.
+    # Convert its failure to the pipeline's reviewable geometry outcome.
+    from .assembly import (_roi_solid, trimesh_from_manifold,
+                           _check_conductor_solid, AssemblyFeasibilityError)
+    roi, _ = _roi_solid(cfg)
+    try:
+        _check_conductor_solid(cfg, None, path * 1000, roi,
+                               trimesh_from_manifold(roi), 'conductor / ROI',
+                               (cfg.gradient_axis, 'ROI'), [])
+    except AssemblyFeasibilityError as exc:
+        raise WireInterferenceError(
+            f'G{cfg.gradient_axis.upper()} round conductor touches or enters its own ROI '
+            '(including wire thickness and leads). Review the ROI dimensions, '
+            'coil geometry and lead routing. Individual design files were kept.'
+        ) from exc
     generated = b0_unit_vector(cfg.b0_direction) @ field_at_points(path, data.coords_m) * 1000
     final_data = FieldPlotData(data.coords_m, generated, data.target_mT_per_A,
                                data.gradient_axis, data.b0_direction,
@@ -97,6 +112,7 @@ def evaluate_final_conductor(cfg, wire_stl, with_leads_stl, output_dir, *, elect
         'supply_return_included': False,
         'current_path': str(Path(current_path_path(with_leads_stl)).resolve()),
         'wire_length_m': length,
+        'own_roi_clearance_check': 'passed_assembly_round_wire_check',
         'self_interference_check': 'passed_exact_nonlocal_segment_distances',
         'conductor_area_m2': cfg.electrical_cross_section_area,
         'conductor_resistivity_ohm_m': cfg.fasthenry.resistivity_ohm_m,

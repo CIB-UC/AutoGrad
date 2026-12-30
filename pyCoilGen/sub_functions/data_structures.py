@@ -663,6 +663,10 @@ class TargetField:
     b: np.ndarray = None       # (3,num vertices)
     coords: np.ndarray = None  # (3,num vertices)
     weights = None              # (num vertices)
+    optimization_weights: np.ndarray = None  # (num vertices)
+    boundary_error_penalty: float = 0.0
+    fit_linearity_penalty: float = 0.0
+    boundary_mask: np.ndarray = None
     target_field_group_inds = None  # (num vertices)
     target_gradient_dbdxyz = None  # (3,num vertices)
 

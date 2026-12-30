@@ -22,6 +22,26 @@ def _tube(inner, outer, height, segments=128):
         m3d.Manifold.cylinder(height + 2, inner, circular_segments=segments, center=True))
 
 
+def test_one_part_former_preserves_enclosed_cavity():
+    outer = m3d.Manifold.cube([10, 10, 10], center=True)
+    cavity = m3d.Manifold.cube([2, 2, 2], center=True)
+    hollow = outer - cavity
+    solid = assembly._solid(assembly.trimesh_from_manifold(hollow),
+                            'GZ former', one_part=True)
+    assert solid.volume() == pytest.approx(992)
+    assert sorted(part.volume() for part in solid.decompose()) == pytest.approx([-8, 1000])
+    assert (solid ^ cavity).volume() == pytest.approx(0)
+
+
+@pytest.mark.parametrize('offcut_size', [1., .001])
+def test_one_part_former_rejects_even_tiny_positive_offcuts(offcut_size):
+    carrier = m3d.Manifold.cube([10, 10, 10], center=True)
+    offcut = m3d.Manifold.cube([offcut_size] * 3).translate([20, 0, 0])
+    with pytest.raises(RuntimeError, match='one connected printable part'):
+        assembly._solid(assembly.trimesh_from_manifold(carrier + offcut),
+                        'GZ former', one_part=True)
+
+
 def _conductor(center, radius=.0003):
     mesh = trimesh.creation.icosphere(subdivisions=1, radius=radius)
     mesh.apply_translation(center)

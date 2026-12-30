@@ -147,7 +147,11 @@ def _solid(mesh, label, *, one_part=False):
         np.require(mesh.faces, dtype=np.uint64, requirements=['C', 'W'])))
     if solid.status() != m3d.Error.NoError or solid.is_empty() or solid.volume() <= 0:
         raise RuntimeError(f'{label}: invalid CAD solid ({solid.status()}).')
-    if one_part and len(solid.decompose()) != 1:
+    # Decomposition returns oriented boundary components, including negative
+    # cavity surfaces. A cavity does not make the plastic carrier a second
+    # printable part. Keep all boundaries in the returned solid; count only
+    # positive-volume bodies, with no tolerance that could hide loose offcuts.
+    if one_part and sum(part.volume() > 0 for part in solid.decompose()) != 1:
         raise RuntimeError(f'{label}: the former must be one connected printable part.')
     return solid
 

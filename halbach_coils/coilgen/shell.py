@@ -264,6 +264,65 @@ def export_validated_shell_stl(mesh, filename, units='mm', *, generated_config=N
                 repaired = trimesh_from_manifold(solid.simplify(tolerance))
                 _retessellate_collinear_faces(repaired)
                 payload, final = _serialized_shell(repaired, validation_scale, generated_config)
+    if not _valid_shell(final) and mesh.is_watertight and mesh.is_winding_consistent:
+        # Coincident surfaces can weld to a four-face edge at float32 precision.
+        # Separate them by a bounded normal offset, never by filling cavities.
+        # Work in mm so metre and millimetre exports have the same physical bound.
+        source = mesh.copy()
+        source.apply_scale(validation_scale)
+        precision_mm = 2 * float(np.spacing(np.float32(np.abs(mesh.vertices).max()))) * validation_scale
+        offset_mm = min(1e-6, precision_mm / 4)
+        source_solid = manifold_from_trimesh(source)
+        if source_solid.status() == m3d.Error.NoError and not source_solid.is_empty():
+            # Boolean arithmetic can retain mathematically zero-volume sheets
+            # with signed roundoff volumes. Exclude only sub-1e-12 mm³ residue.
+            physical = [part for part in source_solid.decompose() if abs(part.volume()) > 1e-12]
+            if generated_config is not None:
+                positive = [part for part in physical if part.volume() > 0]
+                if len(positive) > 1:
+                    axis = np.asarray(generated_config.rotated_cylinder_axis, float)
+                    half = 500 * float(generated_config.cylinder.height)
+                    carriers = []
+                    for part in positive:
+                        vertices = np.asarray(part.to_mesh64().vert_properties)[:, :3]
+                        axial = vertices @ axis
+                        if (abs(axial.min() + half) <= precision_mm
+                                and abs(axial.max() - half) <= precision_mm):
+                            carriers.append(part)
+                    if len(carriers) != 1:
+                        raise RuntimeError('Serialized former must have exactly one connected body joining both rims.')
+                    # Match the generated-shell offcut policy before comparing
+                    # topology. All enclosed negative cavity surfaces survive.
+                    physical = carriers + [part for part in physical if part.volume() < 0]
+            source = trimesh_from_manifold(m3d.Manifold.compose(physical))
+            signatures = sorted(np.sign(part.volume()) for part in physical)
+            # A single offset can land on another float32 rounding boundary.
+            # Try increasing magnitudes, all within the same precision bound.
+            offsets = sorted(set(min(offset_mm * factor, precision_mm)
+                                 for factor in (1, 2, 4, 8, 16, 32)))
+            for signed_offset in (sign * value for value in offsets for sign in (1, -1)):
+                candidate = source.copy()
+                displacement = signed_offset * candidate.vertex_normals
+                if np.max(np.linalg.norm(displacement, axis=1)) > precision_mm:
+                    continue
+                candidate.vertices += displacement
+                candidate.apply_scale(1 / validation_scale)
+                trial_payload, trial = _serialized_shell(candidate, validation_scale, generated_config)
+                if not _valid_shell(trial):
+                    continue
+                trial_solid = manifold_from_trimesh(trial)
+                if (trial_solid.status() != m3d.Error.NoError or trial_solid.is_empty()
+                        or sorted(np.sign(part.volume()) for part in trial_solid.decompose()) != signatures):
+                    continue
+                # Reject a repair with a material volume change beyond the
+                # surface displacement bound (plus STL quantization allowance).
+                volume_bound = 4 * source.area * precision_mm
+                if abs(trial.volume - source.volume) > volume_bound:
+                    continue
+                payload, final = trial_payload, trial
+                print(f'  STL precision repair: {signed_offset:.6g} mm normal offset; '
+                      'solid components and cavities preserved.')
+                break
     if not _valid_shell(final):
         raise RuntimeError('Shell STL failed validation after export; no result was published.')
     with open(filename, 'xb') as stream:

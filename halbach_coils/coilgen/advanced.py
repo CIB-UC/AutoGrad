@@ -136,7 +136,22 @@ PARAMETERS = (
     ParameterSpec('target.resol_angular', 'roi', 'ROI angular samples', 'Muestras angulares de ROI', 28, 'int',
                   'Samples of each spherical angle (4–180). Total stored target points are radial × angular², including repeated centre and pole points.',
                   'Muestras de cada ángulo esférico (4–180). Los puntos almacenados son radial × angular², con repeticiones en centro y polos.', 4, 180),
-    ParameterSpec('winding.pot_offset_factor', 'winding', 'Contour potential offset', 'Desfase de potencial de contornos', 0.5, 'float',
+    ParameterSpec('target.weighting', 'roi', 'ROI field-error weighting', 'Ponderación del error en ROI', 'uniform', 'choice',
+                  'uniform gives each sample equal weight. volume weights samples by the ellipsoid volume they represent, reducing the influence of repeated points near the center and poles.',
+                  'uniform da el mismo peso a cada muestra. volume pondera las muestras según el volumen del elipsoide que representan y reduce la influencia de puntos repetidos cerca del centro y los polos.',
+                  choices=('uniform', 'blend', 'volume')),
+    ParameterSpec('target.volume_weight_percent', 'roi', 'Volume weighting [%]', 'Ponderación por volumen [%]', 50.0, 'float',
+                  'Used in blend mode. 0% matches uniform weighting and 100% matches volume weighting.',
+                  'Se usa en modo blend. 0% equivale a uniform y 100% equivale a volume.', 0, 100),
+    ParameterSpec('target.boundary_error_penalty', 'roi', 'Boundary error penalty', 'Penalización del error en la superficie', 0.0, 'float',
+                  'During the Tikhonov solve, penalize the largest field miss on the ROI surface against the original linear target. Zero reproduces the original solve. Try 0.1, 0.3, and 1.',
+                  'Durante el cálculo Tikhonov, penaliza el mayor error del campo en la superficie respecto al objetivo lineal. Cero reproduce el cálculo original. Prueba 0.1, 0.3 y 1.',
+                  0, 100),
+    ParameterSpec('target.fit_linearity_penalty', 'roi', 'Fit linearity penalty', 'Penalización de la no linealidad', 0.0, 'float',
+                  'Penalizes squared deviations from the field’s own best-fit line. Uses ROI weighting and retains the original linear target. Zero disables it.',
+                  'Penaliza las desviaciones cuadráticas respecto al ajuste lineal del campo. Usa la ponderación de la ROI y conserva el objetivo lineal. Cero desactiva la penalización.',
+                  0, 100),
+    ParameterSpec('winding.pot_offset_factor' , 'winding', 'Contour potential offset', 'Desfase de potencial de contornos', 0.5, 'float',
                   'Dimensionless offset of contour levels within each potential step (0–1). Moves turn locations; it does not change the requested turn count.',
                   'Desfase sin unidades de los contornos dentro de cada paso de potencial (0–1). Desplaza las vueltas sin cambiar la cantidad solicitada.', 0, 1),
     ParameterSpec('winding.min_loop_signif', 'winding', 'Minimum loop significance [%]', 'Significancia mínima de lazo [%]', 5, 'int',
@@ -198,6 +213,10 @@ def validate_advanced_config(cfg) -> None:
     values = config_values(cfg)
     for spec in PARAMETERS:
         spec.parse(values[spec.path])
+    if values['advanced.sf_opt_method'] != 'tikhonov':
+        for name in ('boundary_error_penalty', 'fit_linearity_penalty'):
+            if float(values[f'target.{name}']) > 0:
+                raise ValueError(f'{name.replace("_", " ").capitalize()} requires the tikhonov stream-function optimizer.')
 
 
 def apply_advanced_values(cfg, values: dict, *, language='en') -> None:

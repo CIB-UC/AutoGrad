@@ -65,6 +65,10 @@ def define_target_field(coil_parts, target_mesh, secondary_target_mesh, input_ar
             loaded_field = loaded_target_field[target_field_def]
 
             target_field_out.coords = loaded_target_field['coords']
+            target_field_out.optimization_weights = loaded_target_field.get('optimization_weights')
+            target_field_out.boundary_error_penalty = loaded_target_field.get('boundary_error_penalty', 0.0)
+            target_field_out.boundary_mask = loaded_target_field.get('boundary_mask')
+            target_field_out.fit_linearity_penalty = loaded_target_field.get('fit_linearity_penalty', 0.0)
 
             if len(loaded_field.shape) == 1:
                 if loaded_field.shape[0] != target_field_out.coords.shape[1]:

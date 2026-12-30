@@ -42,12 +42,19 @@ def _config_snapshot(cfg) -> dict:
     # Keep their signatures identical; the high route is a real design change.
     if advanced.get('connection_cut_side') == 'auto':
         advanced.pop('connection_cut_side')
+    target = asdict(cfg.target)
+    if not target['fit_linearity_penalty']:
+        target.pop('fit_linearity_penalty')
+    if not target['boundary_error_penalty']:
+        target.pop('boundary_error_penalty')
+    if target['weighting'] != 'blend':
+        target.pop('volume_weight_percent')
     return _json_value({
         'gradient_axis': cfg.gradient_axis.lower(),
         'b0_direction': cfg.b0_direction.strip().lower(),
         'tikhonov_factor': cfg.tikhonov_factor,
         'num_levels': cfg.num_levels,
-        'target': asdict(cfg.target),
+        'target': target,
         'cylinder': asdict(cfg.cylinder),
         'winding': winding,
         'wire': asdict(cfg.wire),

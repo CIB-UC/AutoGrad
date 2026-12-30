@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from .pipeline_panel import PipelinePanel
 from .batch_panel import BatchPanel
@@ -86,6 +86,10 @@ class CoilGenApp(tk.Tk):
         self.menu_bar.add_cascade(label="B₀: +Y", menu=self.b0_menu)
         self.results_menu = tk.Menu(self.menu_bar, tearoff=False)
         self.results_menu.add_command(label="Open field plots...", command=self._open_field_plots)
+        self.results_menu.add_command(label="Compare linearity and efficiency...",
+                                      command=self._open_tradeoff)
+        self.results_menu.add_command(label="Export pipeline preset...",
+                                      command=self._export_pipeline_preset)
         self.menu_bar.add_cascade(label="Results", menu=self.results_menu)
         self.configure(menu=self.menu_bar)
 
@@ -104,6 +108,23 @@ class CoilGenApp(tk.Tk):
             filetypes=[(self.tr("Field data"), '*_field_data.npz')])
         if path:
             self.show_field_plots(path)
+
+    def _export_pipeline_preset(self):
+        from coilgen.presets import save_config_preset
+
+        try:
+            cfg = self.pipeline_panel._build_cfg()
+            path = filedialog.asksaveasfilename(
+                parent=self, title='Export pipeline preset', defaultextension='.json',
+                filetypes=[('AutoGrad preset', '*.json')])
+            if path:
+                save_config_preset(cfg, path, source='pipeline')
+        except (OSError, ValueError) as error:
+            messagebox.showerror('Could not export preset', str(error), parent=self)
+
+    def _open_tradeoff(self):
+        from .tradeoff_viewer import open_tradeoff_viewer
+        open_tradeoff_viewer(self, self._get_output_dir())
 
     def show_field_plots(self, data):
         from .field_viewer import open_field_viewer

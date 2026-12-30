@@ -1,5 +1,6 @@
 import numpy as np
 from scipy.optimize import minimize
+from scipy.special import logsumexp
 import ast  # For minimization function parameter parsing
 
 from typing import List
@@ -14,6 +15,41 @@ from .field_component import project_field
 from pyCoilGen.helpers.common import blkdiag
 
 log = logging.getLogger(__name__)
+
+
+def _solve_boundary_penalty(normal, rhs, surface_matrix, surface_target, strength):
+    """Fit a smooth approximation to the worst squared surface error."""
+    # Work in coordinates scaled by the quadratic curvature. Drop numerical
+    # null modes using the same relative cutoff as the unpenalized pseudoinverse.
+    eigenvalues, eigenvectors = np.linalg.eigh(normal)
+    active = eigenvalues > 1e-15 * eigenvalues[-1]
+    basis = eigenvectors[:, active] / np.sqrt(eigenvalues[active])
+    baseline = basis @ (basis.T @ rhs)
+    coupling = surface_matrix @ basis
+    baseline_error = surface_matrix @ baseline - surface_target
+    reference_error = np.max(np.abs(baseline_error))
+    if reference_error == 0:
+        return baseline
+
+    # Scaling keeps the solve independent of the field units. At the baseline
+    # the smooth maximum differs from the true squared peak by at most
+    # temperature * log(number of surface samples).
+    temperature = 0.002
+    scaled_error = baseline_error / reference_error
+
+    def objective(delta):
+        error = scaled_error + coupling @ delta
+        logits = error ** 2 / temperature
+        smooth_peak = logsumexp(logits)
+        weights = np.exp(logits - smooth_peak)
+        return (delta @ delta + strength * temperature * smooth_peak,
+                2 * (delta + strength * (coupling.T @ (weights * error))))
+
+    result = minimize(objective, np.zeros(basis.shape[1]), jac=True,
+                      method='L-BFGS-B', options={'maxiter': 500, 'gtol': 1e-8})
+    if not result.success or not np.all(np.isfinite(result.x)):
+        raise RuntimeError(f'Boundary error optimization failed: {result.message}')
+    return baseline + reference_error * (basis @ result.x)
 
 
 def stream_function_optimization(coil_parts: List[CoilPart], target_field, input_args) -> (List[CoilPart], np.ndarray, np.ndarray):
@@ -121,6 +157,35 @@ def stream_function_optimization(coil_parts: List[CoilPart], target_field, input
     )
     """
 
+    strength = getattr(target_field, 'boundary_error_penalty', 0.0)
+    if strength:
+        if not np.isfinite(strength) or strength < 0 or input_args.sf_opt_method != 'tikhonov':
+            raise ValueError('Use a nonnegative boundary error penalty with the tikhonov optimizer.')
+        mask = np.asarray(target_field.boundary_mask)
+        if mask.dtype != bool or mask.shape != target_field_single.shape or not mask.any():
+            raise ValueError('Boundary error optimization requires a valid ROI surface mask.')
+        # Capture unweighted rows: each surface point can set the peak.
+        surface_matrix = reduced_sensitivity_matrix[mask]
+        surface_target = target_field_single[mask]
+
+    fit_strength = getattr(target_field, 'fit_linearity_penalty', 0.0)
+    if fit_strength and (not np.isfinite(fit_strength) or fit_strength < 0
+                         or input_args.sf_opt_method != 'tikhonov'):
+        raise ValueError('Use a nonnegative fit linearity penalty with the tikhonov optimizer.')
+
+    weights = getattr(target_field, 'optimization_weights', None)
+    sqrt_weights = np.ones_like(target_field_single) if fit_strength else None
+    if weights is not None:
+        weights = np.asarray(weights, dtype=float)
+        if (weights.shape != target_field_single.shape or not np.all(np.isfinite(weights))
+                or np.any(weights < 0) or not np.any(weights > 0)):
+            raise ValueError('Optimization weights must be finite, nonnegative, and match the target samples')
+        sqrt_weights = np.sqrt(weights)
+        # Scale both sides so least squares minimizes sum(weight * residual²).
+        # The original vector fields still feed the physical result evaluation.
+        reduced_sensitivity_matrix = reduced_sensitivity_matrix * sqrt_weights[:, None]
+        target_field_single = target_field_single * sqrt_weights
+
     # Scale the Tikhonov regularization factor with the number of target points and mesh vertices
     tikhonov_reg_factor = tikhonov_reg_factor * (
         reduced_sensitivity_matrix.shape[0] / reduced_sensitivity_matrix.shape[1]
@@ -132,12 +197,25 @@ def stream_function_optimization(coil_parts: List[CoilPart], target_field, input
         tik_reg_mat = tikhonov_reg_factor * reduced_res_matrix
         if get_level() >= DEBUG_VERBOSE:
             log.debug(" -- tik_reg_mat shape: %s", tik_reg_mat.shape)
-        reduced_sf = np.linalg.pinv(
-            reduced_sensitivity_matrix.T
-            @ reduced_sensitivity_matrix
-            + tik_reg_mat.T
-            @ tik_reg_mat
-        ) @ reduced_sensitivity_matrix.T @ target_field_single
+        normal = reduced_sensitivity_matrix.T @ reduced_sensitivity_matrix + tik_reg_mat.T @ tik_reg_mat
+        if fit_strength:
+            # The weighted constant and linear target span the best-fit line.
+            # Project the field operator off that span before penalizing it.
+            intercept = sqrt_weights / np.linalg.norm(sqrt_weights)
+            linear = target_field_single - intercept * (intercept @ target_field_single)
+            linear_norm = np.linalg.norm(linear)
+            if linear_norm <= np.finfo(float).eps * np.linalg.norm(target_field_single):
+                raise ValueError('Fit linearity penalty requires a nonconstant linear target.')
+            fit_basis = np.column_stack((intercept, linear / linear_norm))
+            nonlinear = reduced_sensitivity_matrix - fit_basis @ (fit_basis.T @ reduced_sensitivity_matrix)
+            normal += fit_strength * (nonlinear.T @ nonlinear)
+        if strength:
+            # Compare a squared peak with a per-sample mean squared error.
+            reduced_sf = _solve_boundary_penalty(
+                normal, reduced_sensitivity_matrix.T @ target_field_single,
+                surface_matrix, surface_target, strength * target_field_single.size)
+        else:
+            reduced_sf = np.linalg.pinv(normal) @ reduced_sensitivity_matrix.T @ target_field_single
     else:
         # For initialization, calculate the Tikhonov solution; then do an iterative optimization
         log.info("Optimising with %s function.", input_args.sf_opt_method)

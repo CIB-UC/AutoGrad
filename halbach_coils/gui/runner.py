@@ -112,7 +112,8 @@ class WorkerRunner:
             pickle.dumps((kind, cfg, extra))
             context = multiprocessing.get_context('spawn')
             self._events, self._answers = context.Queue(), context.Queue()
-            gate = context.Event()
+            self._gate = context.Event()
+            gate = self._gate
             self.worker = context.Process(
                 target=execute_job,
                 args=(kind, cfg, extra, self._events, self._answers, gate, self.output_dir),

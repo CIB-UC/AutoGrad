@@ -87,6 +87,10 @@ def run_gradient(
         cfg.target.resol_radial, cfg.target.resol_angular,
         target_dir,
         b0_direction=cfg.b0_direction,
+        weighting=cfg.target.weighting,
+        volume_weight_percent=cfg.target.volume_weight_percent,
+        boundary_error_penalty=cfg.target.boundary_error_penalty,
+        fit_linearity_penalty=cfg.target.fit_linearity_penalty,
     )
     print(f"[target] built {os.path.basename(target_path)}  (field = {target_fname})")
 

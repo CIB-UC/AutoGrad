@@ -115,7 +115,11 @@ def build_target_field_file(axis: str,
                             resol_radial: int,
                             resol_angular: int,
                             target_dir: str,
-                            b0_direction: str = '+y') -> tuple[str, str]:
+                            b0_direction: str = '+y',
+                            weighting: str = 'uniform',
+                            volume_weight_percent: float = 50.0,
+                            boundary_error_penalty: float = 0.0,
+                            fit_linearity_penalty: float = 0.0) -> tuple[str, str]:
     """
     Write a physical XYZ target: B = B0_hat * coordinate[axis].
 
@@ -148,6 +152,32 @@ def build_target_field_file(axis: str,
             'coordinate_frame': 'physical_xyz',
             'gradient_axis': axis,
             'b0_direction': normalize_b0_direction(b0_direction)}
+    if weighting == 'blend' and not 0 <= volume_weight_percent <= 100:
+        raise ValueError('Volume weighting must be between 0 and 100 percent.')
+    if weighting in ('blend', 'volume'):
+        # Integrate r² sin(theta) over each cell. The seam is sampled
+        # at both endpoints, so its two copies each get half a cell.
+        radial_edges = np.r_[0.0, (ra[:-1] + ra[1:]) / 2, 1.0]
+        polar_edges = np.r_[0.0, (theta[:-1] + theta[1:]) / 2, np.pi]
+        radial_weights = np.diff(radial_edges ** 3)
+        polar_weights = np.diff(-np.cos(polar_edges))
+        azimuth_weights = np.ones(phi.size)
+        azimuth_weights[[0, -1]] = 0.5
+        weights = (radial_weights[:, None, None] * polar_weights[None, :, None]
+                   * azimuth_weights[None, None, :]).ravel()
+        fraction = 1.0 if weighting == 'volume' else volume_weight_percent / 100
+        if fraction:
+            data['optimization_weights'] = (1 - fraction) + fraction * weights / weights.mean()
+    elif weighting != 'uniform':
+        raise ValueError(f"Invalid ROI field-error weighting: {weighting!r}")
+
+    if fit_linearity_penalty:
+        data['fit_linearity_penalty'] = fit_linearity_penalty
+
+    if boundary_error_penalty:
+        data['boundary_error_penalty'] = boundary_error_penalty
+        data['boundary_mask'] = np.isclose(r, 1.0)
+
     # pyCoilGen does [loaded] = np.load(..., allow_pickle=True)
     np.save(path, np.array([data], dtype=object), allow_pickle=True)
     return path, fname

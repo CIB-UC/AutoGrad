@@ -108,7 +108,13 @@ class AdvancedControls(ttk.LabelFrame):
             label.grid(row=row, column=0, sticky='w', padx=(0, 6), pady=2)
             var = tk.StringVar(self)
             self.variables[spec.path] = var
-            if spec.kind == 'choice':
+            if spec.path == 'target.volume_weight_percent':
+                entry = ttk.Frame(group)
+                slider = ttk.Scale(entry, from_=0, to=100, variable=var)
+                slider.pack(side='left', fill='x', expand=True)
+                ttk.Entry(entry, textvariable=var, width=7).pack(side='right')
+                slider.configure(command=lambda value, v=var: v.set(str(round(float(value), 1))))
+            elif spec.kind == 'choice':
                 entry = ttk.Combobox(group, textvariable=var, values=spec.choices,
                                      state='readonly', width=15)
             else:

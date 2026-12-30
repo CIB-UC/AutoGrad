@@ -13,6 +13,7 @@ from halbach_coils.coilgen.leads import current_path_path
 
 def setup_circuit(tmp_path):
     cfg = Config(gradient_axis='x', b0_direction='+y')
+    cfg.target.rx = cfg.target.ry = cfg.target.rz = .02
     cfg.fasthenry.enabled = False
     stem = 'Gradient_Gx_test'
     wire = tmp_path / (stem + '_wire_0.stl')
@@ -76,3 +77,23 @@ def test_biot_savart_batches_equal_unbatched_reference():
     coords = np.vstack([np.linspace(-.02, .02, 275), np.full(275, .01), np.zeros(275)])
     expected = biot_savart_calc_b(path.T, SimpleNamespace(coords=coords))
     np.testing.assert_allclose(field_at_points(path, coords), expected)
+
+
+@pytest.mark.parametrize('path', [
+    np.array([[-.04, 0, 0], [.04, 0, 0]]),  # crosses the ROI between samples
+    np.array([[-.04, .0205, 0], [.04, .0205, 0]]),  # wire radius enters ROI
+])
+def test_final_conductor_rejects_own_roi_contact(tmp_path, path):
+    from pyCoilGen.helpers.wire_geometry import WireInterferenceError
+    cfg, wire, final, *_ = setup_circuit(tmp_path)
+    cfg.wire.conductor_width = .002
+    save_design_state(wire, cfg, [tmp_path / 'Gradient_Gx_test_field_data.npz'])
+    filename = current_path_path(final)
+    with np.load(filename, allow_pickle=False) as saved:
+        arrays = {key: saved[key] for key in saved.files}
+    arrays['path'] = path
+    np.savez_compressed(filename, **arrays)
+    with pytest.raises(WireInterferenceError, match='own ROI'):
+        evaluate_final_conductor(cfg, wire, final, tmp_path)
+    assert not list(tmp_path.glob('*_final_metrics.json'))
+    assert wire.exists() and final.exists()

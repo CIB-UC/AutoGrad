@@ -113,6 +113,10 @@ class TargetConfig:
     rz: float = 0.125                          # [m]
     resol_radial: int = 8
     resol_angular: int = 28
+    weighting: str = 'uniform'
+    volume_weight_percent: float = 50.0
+    boundary_error_penalty: float = 0.0
+    fit_linearity_penalty: float = 0.0
 
 
 @dataclass
@@ -623,6 +627,10 @@ class Config:
             'target_rz_m': self.target.rz,
             'resol_radial': self.target.resol_radial,
             'resol_angular': self.target.resol_angular,
+            'target_weighting': self.target.weighting,
+            'volume_weight_percent': self.target.volume_weight_percent,
+            'boundary_error_penalty': self.target.boundary_error_penalty,
+            'fit_linearity_penalty': self.target.fit_linearity_penalty,
             'cyl_height_m': self.cylinder.height,
             'cyl_mesh_length_factor': self.cylinder.mesh_length_factor,
             'cyl_mesh_height_m': self.cylinder.height * self.cylinder.mesh_length_factor,

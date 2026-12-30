@@ -290,3 +290,49 @@ def test_stl_rounding_collinearizes_a_face_with_long_edges(tmp_path):
     assert np.all(result.nondegenerate_faces())
     assert result.volume == pytest.approx(base.volume)
     np.testing.assert_allclose(result.bounds, base.bounds)
+
+
+@pytest.mark.parametrize('units', ['mm', 'm'])
+def test_gz_220mm_shell_survives_stl_precision_as_one_solid(tmp_path, units):
+    from pathlib import Path
+    from halbach_coils.coilgen.shell import manifold_from_trimesh
+    with np.load(Path(__file__).parent / 'data/gz_shell_export_regression.npz') as saved:
+        mesh = trimesh.Trimesh(saved['vertices'], saved['faces'], process=False)
+    original_volume = mesh.volume
+    original_bounds = mesh.bounds.copy()
+    if units == 'm':
+        mesh.apply_scale(.001)
+    filename = tmp_path / 'Gz_220mm_mold.stl'
+    export_validated_shell_stl(mesh, filename, units=units)
+    final = load_shell_stl(filename, units=units)
+    if units == 'm':
+        final.apply_scale(1000)
+    assert final.is_volume
+    assert np.all(final.nondegenerate_faces())
+    solid = manifold_from_trimesh(final)
+    assert len(solid.decompose()) == 1
+    assert final.volume == pytest.approx(original_volume, rel=1e-6)
+    np.testing.assert_allclose(final.bounds, original_bounds, atol=4e-5, rtol=0)
+
+
+@pytest.mark.parametrize('units', ['mm', 'm'])
+def test_gz_200mm_export_removes_offcuts_before_precision_topology_check(tmp_path, units):
+    from pathlib import Path
+    from halbach_coils.coilgen.config import Config
+    from halbach_coils.coilgen.shell import manifold_from_trimesh
+    with np.load(Path(__file__).parent / 'data/gz_200mm_shell_export_regression.npz') as saved:
+        mesh = trimesh.Trimesh(saved['vertices'], saved['faces'], process=False)
+    original_bounds, original_volume = mesh.bounds.copy(), mesh.volume
+    cfg = Config()
+    cfg.cylinder.height = .2
+    if units == 'm':
+        mesh.apply_scale(.001)
+    filename = tmp_path / 'Gz_200mm_mold.stl'
+    export_validated_shell_stl(mesh, filename, units=units, generated_config=cfg)
+    final = load_shell_stl(filename, units=units)
+    if units == 'm':
+        final.apply_scale(1000)
+    assert final.is_volume and np.all(final.nondegenerate_faces())
+    assert len(manifold_from_trimesh(final).decompose()) == 1
+    assert final.volume == pytest.approx(original_volume, rel=1e-6)
+    np.testing.assert_allclose(final.bounds, original_bounds, atol=4e-5, rtol=0)

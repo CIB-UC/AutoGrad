@@ -57,6 +57,83 @@ geometry reports before manufacture. The [validation notes](docs/VALIDATION.md)
 describe the tested cases and their limits, including collisions found with
 starting parameters and the field error of a geometrically valid example.
 
+Updates to Gradient optimization controls
+
+AutoGrad’s stream-function optimizer provides independent controls for ROI sample weighting, peak boundary error, and fit linearity. The solver still fits the signed field component along the main field B₀ to the prescribed linear gradient and uses resistance-based Tikhonov regularization. The update adds control over how ROI samples contribute to that fit, how strongly the fit responds to the largest error at the ROI surface, and how closely the resulting field follows a straight line.
+
+| Setting | Effect | Default |
+| --- | --- | --- |
+| ROI field-error weighting | Uniform gives each stored sample equal weight. Volume weights each sample by the volume it represents in the ellipsoidal ROI. Blend interpolates between the two. The volume percentage applies in blend mode. | Uniform |
+| Boundary error penalty | Adds a smooth approximation to the largest squared error against the prescribed target across sampled points on the ROI surface. The surface term uses unweighted residuals. | 0, disabled |
+| Fit linearity penalty | Adds the weighted squared deviation of the predicted field from its own best-fit line along the gradient axis. The original target-matching term still drives the field toward the prescribed slope and offset. | 0, disabled |
+
+Both penalties require the Tikhonov solver. With uniform weights and both penalties at zero, the earlier Tikhonov objective is recovered. A positive boundary penalty uses an internal L-BFGS-B solve. The penalties act on the continuous stream function, so the routed winding and terminal leads need their own field evaluation.
+
+### Objective function before and after
+
+Let $s$ be the reduced stream-function coefficients after grouping mesh boundary nodes, $A$ the reduced field-sensitivity matrix projected onto B₀, and $b$ the target field projected onto the same direction. The predicted field at the sampled ROI points is $As$. Let $R$ be the reduced resistance matrix, $N$ the number of target samples, and $M$ the number of reduced coefficients. The code uses $\lambda=\texttt{tikhonov\_reg\_factor}\,N/M$.
+
+**Before**, the Tikhonov branch minimized the sum of squared target errors plus the squared norm of the resistance-based regularization term.
+
+$$
+J_{\mathrm{before}}(s)=\|As-b\|_2^2+\|\lambda R s\|_2^2.
+$$
+
+**After**, the Tikhonov branch has the following objective in field units. The last term is omitted when the boundary penalty is disabled.
+
+$$
+\begin{aligned}
+J_{\mathrm{after}}(s) &=
+\underbrace{\|W^{1/2}(As-b)\|_2^2}_{\text{weighted target error}}
++\underbrace{\|\lambda R s\|_2^2}_{\text{Tikhonov regularization}}
+\\
+&\quad+\underbrace{\gamma\|(I-P)W^{1/2}As\|_2^2}_{\text{departure from best-fit line}}
++\underbrace{\beta N\rho^2\tau\log\!\sum_{i\in S}
+\exp\!\left(\frac{((As)_i-b_i)^2}{\rho^2\tau}\right)}_{\text{smooth peak surface error}}.
+\end{aligned}
+$$
+
+- **ROI sample weighting.** $W=\operatorname{diag}(w_i)$ sets the contribution of each squared target residual. Uniform weighting uses $w_i=1$. Volume weighting uses cell volumes normalized to have mean one. Blend mode interpolates between those two weights using the selected volume percentage.
+- **Fit linearity.** $\gamma$ is `fit_linearity_penalty`. $P$ is the orthogonal projector onto the span of $W^{1/2}\mathbf{1}$ and $W^{1/2}b$. For the linear gradient target, this removes the weighted best-fit intercept and slope from the predicted field before scoring the remaining curvature or other departures from a straight line. The weighted target error separately scores the fit to the prescribed target, including slope and offset.
+- **Boundary error.** $\beta$ is `boundary_error_penalty`, and $S$ is the set of sampled points on the outer ROI surface. The log-sum-exp approximates the maximum **squared** target residual over those points, with $\tau=0.002$. The reference field error $\rho$ is the maximum absolute surface residual from the solution with the boundary term omitted and all other settings held fixed. The factor $N$ puts the peak term on the scale of the summed objective, or equivalently compares the peak with a per-sample mean after dividing the entire objective by $N$. If $\rho=0$, the code returns that reference solution directly. Otherwise it solves in the retained numerical modes of the quadratic term.
+
+### Recorded Gz configuration
+
+The saved `Nueva.Gz.Grande.Final` run used `Gradient_Gz_tk75000_lvl32`, with a physical Z gradient, B₀ along +Y, and a 125 mm radius spherical ROI. It used uniform weighting, a boundary penalty of 1, a fit linearity penalty of 15, a Tikhonov factor of 75,000, and 32 requested contour levels. The stored 50% volume setting was inactive because weighting was uniform. The reference run’s modeled winding with terminal leads had a gradient efficiency of 0.5096811 mT/(m·A) and a fitted R² of 0.982824. These figures describe that simulation. Quantifying the contribution of each penalty requires comparison runs that hold the other inputs fixed. See the saved optimization inputs below.
+
+#### Worked example with the saved Gz settings
+
+The target has $N=6{,}272$ stored samples. Uniform weighting gives $W=I$, so every sample contributes one squared residual to the target fit. The stored 50% volume weight has no effect in this mode. The Tikhonov term is active with $\lambda=75{,}000(6{,}272/M)$, where $M$ counts reduced coefficients after grouping mesh boundary nodes. The 32 requested contour levels are used downstream and do not enter the objective.
+
+Let $r=As-b$ and $e=(I-P)As$. In this run, $P$ projects onto the span of a constant and the physical Z coordinate, so $e$ is the departure of predicted $B_y$ from its own best-fit line. Define the smooth squared peak at the ROI surface as
+
+$$
+Q_S(s)=\rho^2\tau\log\!\sum_{i\in S}\exp\!\left(\frac{r_i^2}{\rho^2\tau}\right),
+\qquad \tau=0.002.
+$$
+
+Substituting the saved settings and dividing the entire objective by 6,272 gives the equivalent objective
+
+$$
+\begin{aligned}
+\frac{J_{\mathrm{Gz}}(s)}{6{,}272} &=\underbrace{\frac{\|r\|_2^2}{6{,}272}}_{\text{target mean squared error}}
++\underbrace{\frac{\|\lambda R s\|_2^2}{6{,}272}}_{\text{regularization}}
+\\
+&\quad+\underbrace{15\frac{\|e\|_2^2}{6{,}272}}_{\text{fit linearity}}
++\underbrace{1\,Q_S(s)}_{\text{boundary error}}.
+\end{aligned}
+$$
+
+- **Boundary penalty of 1** gives the smooth squared surface peak a unit multiplier on the same objective scale as the ROI mean squared target error. In the summed equation, its multiplier is $1\times6{,}272$. The reference error $\rho$ comes from a solve with the boundary penalty disabled and the linearity penalty still set to 15.
+- **Fit linearity penalty of 15** means one unit of mean squared departure from the fitted line adds 15 objective units, while one unit of mean squared target error adds one. For example, a hypothetical decrease of $0.0001$ in mean squared departure reduces the normalized objective by $15\times0.0001=0.0015$, holding the other terms fixed. These are dimensionless weights. The arithmetic illustrates their effect on the objective, and the saved settings alone do not establish the improvement in coil performance.
+
+### Implementation reference
+
+- [Advanced ROI controls](halbach_coils/coilgen/advanced.py)
+- [Target sampling and ROI weights](halbach_coils/coilgen/geometry.py)
+- [Target-field metadata loading](pyCoilGen/sub_functions/define_target_field.py)
+- [Stream-function objective and solver](
+
 ## Installation and verification
 
 Windows is the supported desktop workflow. The package declares
